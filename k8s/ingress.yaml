@@ -5,6 +5,12 @@ metadata:
   name: foodhub-ingress
 spec:
   ingressClassName: nginx
+
+  tls:
+    - hosts:
+        - foodhub.local
+      secretName: foodhub-tls
+
   rules:
     - host: foodhub.local
       http:
