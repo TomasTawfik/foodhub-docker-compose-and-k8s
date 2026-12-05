@@ -159,13 +159,70 @@ The volume keeps database data separate from the PostgreSQL container lifecycle.
 
 This allows the database container to be recreated without automatically losing its stored data.
 
-To remove the volume as well:
+To stop the containers while preserving the database:
 
 ```bash
-docker compose down -v
+docker compose down
 ```
 
-This should be used carefully because it removes the stored PostgreSQL data.
+Do not add `-v` or manually remove the Compose volume when you need to keep the data.
+The Compose project name is pinned so routine starts continue using the existing
+`docker-compose-project_postgres_data` volume.
+
+## Security hardening
+
+### Local credentials
+
+Copy `.env.example` to `.env` and `backend/.env.example` to `backend/.env`, then
+replace every placeholder with a unique, high-entropy value from a password
+manager or secret manager. The Compose database uses `DB_PASSWORD` for its
+administrative account and `DB_APP_PASSWORD` for the restricted application
+account. The backend uses that same application password and `JWT_SECRET`.
+Never commit either `.env` file or paste credential values into logs or reports.
+The Docker build contexts exclude local environment files.
+
+Changing `POSTGRES_PASSWORD` does not change the password in an already
+initialized database volume. Rotate the database role password in PostgreSQL
+and update the corresponding Kubernetes Secret/local environment file together.
+For AKS, use Azure Workload Identity with the Key Vault Secrets Store CSI Driver
+or External Secrets Operator, and grant workloads access only to the required
+secret names.
+
+### Container and Kubernetes controls
+
+Compose and Kubernetes app containers run as non-root users, drop Linux
+capabilities, disallow privilege escalation, and use read-only root filesystems
+with writable temporary filesystems only where needed. PostgreSQL uses UID 999,
+restricted capabilities, and a read-only root filesystem. Kubernetes workloads
+use dedicated ServiceAccounts with token mounting disabled, Restricted Pod
+Security Admission labels, resource requests/limits, and a ResourceQuota.
+
+The Kubernetes manifests are under `k8s/`. The `foodhub-secrets` and
+`foodhub-tls` Secrets must be provisioned separately; do not commit their
+values. The database deployment uses the existing `foodhub-postgres-pvc`; do
+not delete or replace it. Applying a changed single-replica database Deployment
+causes a short database outage, even though its PVC is retained.
+
+Least-privilege NetworkPolicy resources are in `k8s/network-policies.yaml`.
+They are applied in Minikube. Connectivity checks confirmed DNS and
+backend-to-PostgreSQL traffic are allowed, frontend-to-PostgreSQL and
+backend-to-frontend traffic are blocked, and Ingress still reaches both
+frontend and API. Re-run both allowed and denied connectivity checks if the CNI
+or cluster configuration changes.
+
+The NGINX Ingress redirects HTTP to HTTPS, uses `foodhub-tls`, applies request
+limits, and serves security headers. Check certificate validity and renew it
+before expiry. Kubernetes Secret encryption at rest and API audit logging are
+not enabled by this Minikube profile; configure both for a production cluster.
+
+### Dependency and image scanning
+
+Run `npm audit` in both `backend/` and `frontend/` and run the project's tests,
+lint, and production build before publishing images. The current base images
+are versioned and digest-pinned; pin published application images by digest as
+well. Add an authenticated image scanner (for example Trivy or Docker Scout)
+to CI before pushing images, and fail builds on agreed vulnerability
+thresholds. Keep dependency and base-image updates regular.
 
 ## Database
 
@@ -247,7 +304,8 @@ Move into the project:
 cd foodhub-docker-compose
 ```
 
-Create the required `.env` file with the required environment variables.
+Create the ignored `.env` files as described in
+[Local credentials](#local-credentials) and replace all example placeholders.
 
 Start the application:
 

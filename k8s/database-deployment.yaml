@@ -1,58 +1,104 @@
-
 apiVersion: apps/v1
 kind: Deployment
-
 metadata:
   name: foodhub-database
-
 spec:
   replicas: 1
-
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: foodhub-database
-
   template:
     metadata:
       labels:
         app: foodhub-database
-
     spec:
+      serviceAccountName: foodhub-database
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:18
+          image: docker.io/library/postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
           imagePullPolicy: IfNotPresent
-
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           ports:
-            - containerPort: 5432
-
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
           env:
             - name: POSTGRES_DB
               value: foodhub
-
             - name: POSTGRES_USER
               value: postgres
-
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: foodhub-secrets
                   key: DB_PASSWORD
-
+            - name: DB_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: foodhub-secrets
+                  key: DB_APP_PASSWORD
           volumeMounts:
             - name: postgres-storage
               mountPath: /var/lib/postgresql
-
             - name: init-sql
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
-
+            - name: postgres-run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "foodhub"]
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "foodhub"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "foodhub"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
       volumes:
         - name: postgres-storage
           persistentVolumeClaim:
             claimName: foodhub-postgres-pvc
-
         - name: init-sql
-          hostPath:
-            path: /mnt/database
-            type: Directory
+          configMap:
+            name: foodhub-database-init
+        - name: postgres-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
