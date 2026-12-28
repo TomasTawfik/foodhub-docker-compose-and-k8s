@@ -1,3 +1,4 @@
+
 name: FoodHub CI
 
 on:
@@ -15,6 +16,7 @@ jobs:
   frontend-ci:
     name: Frontend CI
     runs-on: ubuntu-latest
+
     defaults:
       run:
         working-directory: frontend
@@ -42,6 +44,7 @@ jobs:
   backend-and-database-ci:
     name: Backend and PostgreSQL CI
     runs-on: ubuntu-latest
+
     defaults:
       run:
         working-directory: backend
@@ -61,7 +64,6 @@ jobs:
           POSTGRES_DB: foodhub
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: ci_postgres_admin_password
-          DB_APP_PASSWORD: ci_foodhub_app_password
         ports:
           - 5432:5432
         options: >-
@@ -86,21 +88,19 @@ jobs:
         shell: bash
         env:
           DB_APP_PASSWORD: ci_foodhub_app_password
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
 
-          container_id="$(
-            docker ps --quiet \
-              --filter 'label=com.github.actions=service' \
-              --filter 'publish=5432/tcp' |
-              head -n 1
-          )"
+          container_id="$POSTGRES_CONTAINER_ID"
+
           if [ -z "$container_id" ]; then
             echo "PostgreSQL service container was not found" >&2
             exit 1
           fi
 
           docker exec "$container_id" mkdir -p /tmp/foodhub-database
+
           docker cp ./database/. "$container_id:/tmp/foodhub-database/"
 
           for sql_file in \
@@ -110,6 +110,7 @@ jobs:
             004_foodhub_app_role.sql
           do
             echo "Applying $sql_file"
+
             docker exec \
               -e DB_APP_PASSWORD="$DB_APP_PASSWORD" \
               "$container_id" \
@@ -133,9 +134,18 @@ jobs:
             -d foodhub \
             <<'SQL'
           BEGIN;
-          SELECT 1 FROM public.products LIMIT 1;
+
+          SELECT 1
+          FROM public.products
+          LIMIT 1;
+
           INSERT INTO public.users (name, email, password_hash)
-          VALUES ('CI Permission Check', 'ci-permission-check@example.invalid', NULL);
+          VALUES (
+            'CI Permission Check',
+            'ci-permission-check@example.invalid',
+            NULL
+          );
+
           ROLLBACK;
           SQL
 
