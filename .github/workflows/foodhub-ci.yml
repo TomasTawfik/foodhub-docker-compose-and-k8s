@@ -1,0 +1,151 @@
+name: FoodHub CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-ci:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+  backend-and-database-ci:
+    name: Backend and PostgreSQL CI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_NAME: foodhub
+      DB_USER: foodhub_app
+      DB_PASSWORD: ci_foodhub_app_password
+      JWT_SECRET: ci_only_test_jwt_secret
+
+    services:
+      postgres:
+        image: postgres:18@sha256:fc973eb97c9fd04bfa1840e0f510719a584ccb3be8debfe6a4144637a9dfe8cf
+        env:
+          POSTGRES_DB: foodhub
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_admin_password
+          DB_APP_PASSWORD: ci_foodhub_app_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d foodhub"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Initialize isolated PostgreSQL schema
+        working-directory: .
+        shell: bash
+        env:
+          DB_APP_PASSWORD: ci_foodhub_app_password
+        run: |
+          set -euo pipefail
+
+          container_id="$(
+            docker ps --quiet \
+              --filter 'label=com.github.actions=service' \
+              --filter 'publish=5432/tcp' |
+              head -n 1
+          )"
+          if [ -z "$container_id" ]; then
+            echo "PostgreSQL service container was not found" >&2
+            exit 1
+          fi
+
+          docker exec "$container_id" mkdir -p /tmp/foodhub-database
+          docker cp ./database/. "$container_id:/tmp/foodhub-database/"
+
+          for sql_file in \
+            001_schema.sql \
+            002_products.sql \
+            003_product_image_paths.sql \
+            004_foodhub_app_role.sql
+          do
+            echo "Applying $sql_file"
+            docker exec \
+              -e DB_APP_PASSWORD="$DB_APP_PASSWORD" \
+              "$container_id" \
+              psql -v ON_ERROR_STOP=1 -U postgres -d foodhub \
+              -f "/tmp/foodhub-database/$sql_file"
+          done
+
+      - name: Verify application database permissions
+        working-directory: .
+        shell: bash
+        env:
+          DB_APP_PASSWORD: ci_foodhub_app_password
+        run: |
+          set -euo pipefail
+
+          PGPASSWORD="$DB_APP_PASSWORD" psql \
+            -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 \
+            -p 5432 \
+            -U foodhub_app \
+            -d foodhub \
+            <<'SQL'
+          BEGIN;
+          SELECT 1 FROM public.products LIMIT 1;
+          INSERT INTO public.users (name, email, password_hash)
+          VALUES ('CI Permission Check', 'ci-permission-check@example.invalid', NULL);
+          ROLLBACK;
+          SQL
+
+      - name: Create test-only backend environment file
+        shell: bash
+        run: |
+          printf 'JWT_SECRET=%s\n' "$JWT_SECRET" > .env
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run backend integration tests
+        run: npm test
